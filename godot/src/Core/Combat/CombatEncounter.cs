@@ -10,7 +10,7 @@ public enum CombatState { InProgress, Victory, Defeat, Stalemate }
 
 public sealed record StepResult(
     string Actor, string Target, int TargetHp, 
-    string AbilityName, int Calculated, int Dealt, 
+    string? AbilityName, int Calculated, int Dealt, 
     bool TargetDied, int Round, CombatState StateAfter);
 
 public class CombatEncounter {
@@ -18,12 +18,12 @@ public class CombatEncounter {
     private readonly List<Creature> _monsters;
     private readonly List<Creature> _combatants;
     private int _actorCursor = 0;    // effectively a current combatant "pointer"
-    private int _abiltityCursor = 0;
+    private int _abilityCursor = 0;
     private readonly int _maxRounds;
     private int _round;
     private CombatState _state;
     private bool IsCombatFinished => _state != CombatState.InProgress;
-    
+
 
     public CombatEncounter(Player player, List<Creature> monsters, int maxRounds = 100) {
         ArgumentNullException.ThrowIfNull(player);
@@ -44,7 +44,7 @@ public class CombatEncounter {
         _player = player;
         _monsters = [.. monsters];
         _maxRounds = maxRounds;
-        _round = 0;
+        _round = 1;
         _actorCursor = 0;
         _state = CombatState.InProgress;
     }
@@ -55,20 +55,24 @@ public class CombatEncounter {
         
         var actor  = _combatants[_actorCursor];
         var target = ChooseTarget(actor);
-        var ability = actor.Abilities[_abiltityCursor];
         
-        var calculatedDamage = CombatCalculator.CalculateDamage(ability, actor.AttackPower);
+        var ability = ChooseAbility(actor.Abilities);
+        
+        var calculatedDamage = ability == null 
+                ? 0
+                :CombatCalculator.CalculateDamage(ability, actor.AttackPower);
         var damageDealt = target.Damage(calculatedDamage);
         var targetDied = !target.IsAlive;
+        var currentRound = _round;
         
         EvaluateState();
         if (!IsCombatFinished) // Avoids possible infinite loops
-            MoveCursor();
+            AdvanceCursors(actor.Abilities.Count);
         
         //TODO
         // 1. The constructor still takes List<Creature> and doesn't reject duplicates.
         // 2. StepResult identifies creatures by name.
-        return new StepResult(actor.Name, target.Name, target.CurrentHp,  ability.Name, calculatedDamage, damageDealt, targetDied, _round, _state);
+        return new StepResult(actor.Name, target.Name, target.CurrentHp,  ability?.Name, calculatedDamage, damageDealt, targetDied, currentRound, _state);
     }
 
     private Creature ChooseTarget(Creature actor) {
@@ -77,6 +81,12 @@ public class CombatEncounter {
         return actor == _player
             ? _monsters.First(x => x.IsAlive)
             : _player;
+    }
+
+    private Ability? ChooseAbility(IReadOnlyList<Ability> abilities) {
+        return abilities.Count == 0
+            ? null
+            : abilities[_abilityCursor % abilities.Count]; // % abilities.Count is for additional safety
     }
 
     private void EvaluateState() {
@@ -88,13 +98,19 @@ public class CombatEncounter {
             _state = CombatState.Stalemate;
          }
     }
-    
-    private void MoveCursor() {
+
+    private void AdvanceCursors(int abilityCount) {
+        _abilityCursor = abilityCount == 0
+            ? 0
+            : (_abilityCursor + 1) % abilityCount; //advance _abilityCursor
+        
+        if (_abilityCursor != 0) return; // guard instead of nested
+        
         // skip dead monsters, advance _actorCursor
         do {
+            _actorCursor = (_actorCursor + 1) % _combatants.Count;
             if (_actorCursor == 0)
                 _round++;
-            _actorCursor = (_actorCursor + 1) % _combatants.Count;
         } while (!_combatants[_actorCursor].IsAlive);
     }
     
