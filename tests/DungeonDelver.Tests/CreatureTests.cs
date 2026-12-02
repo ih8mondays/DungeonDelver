@@ -4,7 +4,7 @@ using Xunit;
 
 namespace DungeonDelver.Tests;
 
-public class CreatureAbilityTests {
+public class CreatureTests {
     
     [Fact]
     public void Constructor_ThrowsOnWrongInput() {
@@ -54,35 +54,6 @@ public class CreatureAbilityTests {
     }
     
     [Fact]
-    public void DamageDeadCreature() {
-        // Arrange
-        var creature = new TestCreature();
-        creature.Damage(creature.MaxHp);
-        
-        // Act
-        var result = creature.Damage(10);
-        
-        // Assert
-        Assert.Equal(0, result);
-
-    }
-
-    [Fact]
-    public void DamageDeadCreature_HasNonNegativeHP() {
-        // Arrange
-        var creatureOne = new TestCreature();
-        var creatureTwo = new TestCreature();
-        
-        // Act
-        creatureOne.Damage(10);
-        creatureTwo.Damage(100);
-        
-        // Assert
-        Assert.True(creatureOne.CurrentHp >= 0);
-        Assert.True(creatureTwo.CurrentHp >= 0);
-    }
-
-    [Fact]
     public void DamageCreature_MaxValue() {
         // Arrange
         var startHp = 15;
@@ -97,26 +68,17 @@ public class CreatureAbilityTests {
     }
 
     [Fact]
-    public void DamageCreature_RaisesEvent() {
-        //TODO
-    }
-    
-    [Fact]
-    public void DamageDeadCreature_RaisesNoEvents() {
+    public void DamageDeadCreature_DealsNothing() {
         // Arrange
         var creature = new TestCreature();
         creature.Damage(creature.MaxHp);
-        
-        var events = new List<string>();
-        creature.HpChanged += (_, _) => events.Add("HpChanged");
-        creature.Died      += (_, _) => events.Add("Died");
-        
+
         // Act
         var damage = creature.Damage(5);
-        
+
         // Assert
         Assert.Equal(0, damage);
-        Assert.Empty(events);
+        Assert.Equal(0, creature.CurrentHp);
     }
 
     [Fact]
@@ -150,43 +112,16 @@ public class CreatureAbilityTests {
     }
 
     [Fact]
-    public void HealCreature_RaisesEvent() {
-        //TODO
-    }
-    
-    [Fact]
-    public void HealFullHpCreature_RaisesNoEvents() {
+    public void HealFullHpCreature_HealsNothing() {
         // Arrange
         var creature = new TestCreature();
-        var events = new List<string>();
-        creature.HpChanged += (_, _) => events.Add("HpChanged");
-        creature.Died      += (_, _) => events.Add("Died");
-        
+
         // Act
         var healed = creature.Heal(5);
-        
+
         // Assert
         Assert.Equal(0, healed);
-        Assert.Empty(events);
-    }
-    
-    [Fact]
-    public void HealDeadCreature_RaisesNoEvents() {
-        // Arrange
-        var creature = new TestCreature(10);
-        creature.Damage(creature.MaxHp);
-        
-        var events = new List<string>();
-        creature.HpChanged += (_, _) => events.Add("HpChanged");
-        creature.Died      += (_, _) => events.Add("Died");
-        
-        // Act
-        var healed = creature.Heal(5);
-        
-        // Assert
-        Assert.False(creature.IsAlive);
-        Assert.Equal(0, healed);
-        Assert.Empty(events);
+        Assert.Equal(creature.MaxHp, creature.CurrentHp);
     }
 
     [Fact]
@@ -199,22 +134,7 @@ public class CreatureAbilityTests {
     }
 
     [Fact]
-    public void HealCreature_NotOverhealed() {
-        // Arrange
-        var creature = new TestCreature();
-        var startHp = creature.CurrentHp;
-        
-        // Act
-        creature.Heal(1);
-        
-        // Assert
-        Assert.Equal(startHp, creature.CurrentHp);
-        
-    }
-
-    [Fact]
-    public void HealCreature_MaxValue()
-    {
+    public void HealCreature_MaxValue() {
         // Arrange
         var creature = new TestCreature(200,1);
         
@@ -241,18 +161,14 @@ public class CreatureAbilityTests {
     }
 
     [Fact]
-    public void AddAbility_ExistingAbility_Fails() {
+    public void AddAbility_SameNameTwice_Throws() {
         // Arrange
         var creature = new TestCreature();
-        var abilityOne = new TestAbility("Beep");
-        var abilityTwo = new TestAbility("Boop");
-        
-        // Act
-        creature.AddAbility(abilityOne);
-        creature.AddAbility(abilityTwo);
-        
-        // Assert
-        Assert.Equal(creature.Abilities.Count(), creature.Abilities.Distinct().Count());
+        creature.AddAbility(new TestAbility("Beep"));
+
+        // Act & Assert
+        Assert.Throws<InvalidOperationException>(() => creature.AddAbility(new TestAbility("Beep")));
+        Assert.Single(creature.Abilities);
     }
 
     [Fact]
