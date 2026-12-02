@@ -1,12 +1,16 @@
+using DungeonDelver.Core.Dto.CreatureDto;
+using DungeonDelver.Core.Dto.DungeonDto;
 using DungeonDelver.Model.Dungeon;
 using DungeonDelver.Core.Loading;
-using DungeonDelver.Model.Dto.DungeonDto;
+using DungeonDelver.Core.Loading.Abilities;
+using DungeonDelver.Core.Loading.Dungeon;
 
 namespace DungeonDelver.Tests;
 
 public class DungeonLoaderTests {
+    // combat rooms get one rat by default, because a combat room without creatures is invalid
     private static RoomDto R(string id, string type, params string[] exits) =>
-        new(id,type,exits.ToList());
+        new(id, type, exits.ToList(), type == "combat" ? [new CreatureDto("Rat", 5, 1)] : null);
 
     private static DungeonDto Map(params RoomDto[] rooms) =>
         new(DungeonLoader.CurrentVersion, "Test", rooms.ToList());
@@ -16,8 +20,8 @@ public class DungeonLoaderTests {
         R("b", "shop", "c"),
         R("c", "combat"));
 
-    private static IReadOnlyList<string> ProblemsOf(DungeonDto data) =>
-        Assert.Throws<InvalidDungeonException>(() => DungeonLoader.Build(data)).Problems;
+    private static IReadOnlyList<string> ProblemsOf(DungeonDto data, AbilityCatalog abilities = null) =>
+        Assert.Throws<InvalidDungeonException>(() => DungeonLoader.Build(data, abilities: abilities)).Problems;
 
     private static string MapsFolder() {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
@@ -48,7 +52,8 @@ public class DungeonLoaderTests {
               "version": 1,
               "name": "Tiny",
               "rooms": [
-                { "id": "start", "type": "combat", "exits": ["end"], },
+                { "id": "start", "type": "combat", "exits": ["end"],
+                  "creatures": [ { "name": "Rat", "maxHp": 5, "attackPower": 1, }, ], },
                 { "id": "end", "type": "shop", "exits": [] },
               ],
             }
@@ -57,14 +62,56 @@ public class DungeonLoaderTests {
         Assert.Equal("start", DungeonLoader.FromJson(json).Start.Id);
     }
 
-    // Every real .json map in godot/maps loads without errors.
+    // Every real .json map in godot/maps loads without errors, with every ability it names found in godot/data/abilities.json.
     [Fact]
     public void AllMapFilesInGodotMapsFolder_AreValid() {
+        var abilities = AbilityCatalogTests.RealCatalog();
         var files = Directory.GetFiles(MapsFolder(), "*.json");
         Assert.NotEmpty(files);
 
         foreach (var file in files)
-            DungeonLoader.FromJson(File.ReadAllText(file), Path.GetFileName(file));
+            DungeonLoader.FromJson(File.ReadAllText(file), Path.GetFileName(file), abilities);
+    }
+
+    // Abilities named in a map come out on the creature, built from the catalog.
+    [Fact]
+    public void Creature_GetsItsAbilitiesFromTheCatalog() {
+        var abilities = AbilityCatalogTests.SmallCatalog();
+        var data = Map(
+            new RoomDto("a", "combat", ["b"], [new CreatureDto("Goblin", 25, 4, ["basic_attack"])]),
+            R("b", "shop"));
+
+        var room = Assert.IsType<CombatRoom>(DungeonLoader.Build(data, abilities: abilities).Get("a"));
+
+        Assert.Equal(new[] { "Basic Attack" }, room.Creatures[0].Abilities.Select(a => a.Name));
+    }
+
+    // Naming an ability that isn't in the catalog is rejected, and so is naming one with no catalog at all.
+    [Fact]
+    public void UnknownAbility_IsRejected() {
+        var data = Map(
+            new RoomDto("a", "combat", ["b"], [new CreatureDto("Goblin", 25, 4, ["fireball"])]),
+            R("b", "shop"));
+
+        Assert.Contains(ProblemsOf(data, AbilityCatalogTests.SmallCatalog()), p => p.Contains("Goblin") && p.Contains("fireball"));
+    }
+
+    [Fact]
+    public void AbilitiesWithoutACatalog_AreRejected() {
+        var data = Map(
+            new RoomDto("a", "combat", ["b"], [new CreatureDto("Goblin", 25, 4, ["basic_attack"])]),
+            R("b", "shop"));
+
+        Assert.Contains(ProblemsOf(data), p => p.Contains("no ability catalog"));
+    }
+
+    [Fact]
+    public void SameAbilityTwiceOnOneCreature_IsRejected() {
+        var data = Map(
+            new RoomDto("a", "combat", ["b"], [new CreatureDto("Goblin", 25, 4, ["basic_attack", "basic_attack"])]),
+            R("b", "shop"));
+
+        Assert.Contains(ProblemsOf(data, AbilityCatalogTests.SmallCatalog()), p => p.Contains("more than once"));
     }
 
     // Broken or wrong JSON is rejected, and the error message names the file.
@@ -145,6 +192,47 @@ public class DungeonLoaderTests {
             R("c", "combat", "b"),
             R("end", "shop"));
         Assert.Contains(ProblemsOf(data), p => p.Contains("loop") && p.Contains("b") && p.Contains("c"));
+    }
+
+    // Creatures written in the map end up inside the combat room, with the right stats.
+    [Fact]
+    public void CombatRoom_GetsItsCreatures() {
+        var data = Map(
+            new RoomDto("a", "combat", ["b"], [new CreatureDto("Goblin", 25, 4), new CreatureDto("Slime", 15, 2)]),
+            R("b", "shop"));
+
+        var room = Assert.IsType<CombatRoom>(DungeonLoader.Build(data).Get("a"));
+
+        Assert.Equal(new[] { "Goblin", "Slime" }, room.Creatures.Select(c => c.Name));
+        Assert.Equal(25, room.Creatures[0].MaxHp);
+        Assert.Equal(4, room.Creatures[0].AttackPower);
+    }
+
+    // A combat room with no creatures, or more than 3, is rejected (a fight takes 1 to 3 monsters).
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    public void CombatRoom_NeedsOneToThreeCreatures(int count) {
+        var creatures = Enumerable.Range(0, count).Select(i => new CreatureDto($"Rat {i}", 5, 1)).ToList();
+        var data = Map(new RoomDto("a", "combat", ["b"], creatures), R("b", "shop"));
+
+        Assert.Contains(ProblemsOf(data), p => p.Contains("needs 1 to 3"));
+    }
+
+    // Only combat rooms can hold creatures.
+    [Fact]
+    public void ShopWithCreatures_IsRejected() {
+        var data = Map(R("a", "combat", "b"), new RoomDto("b", "shop", [], [new CreatureDto("Rat", 5, 1)]));
+
+        Assert.Contains(ProblemsOf(data), p => p.Contains("can't have creatures"));
+    }
+
+    // A creature with bad stats inside a map is rejected by the same rules as a creature loaded alone.
+    [Fact]
+    public void BadCreatureInRoom_IsRejected() {
+        var data = Map(new RoomDto("a", "combat", ["b"], [new CreatureDto("Ghost", 0, 1)]), R("b", "shop"));
+
+        Assert.Contains(ProblemsOf(data), p => p.Contains("Ghost") && p.Contains("MaxHp"));
     }
 
     // A map with several mistakes reports all of them at once, not just the first.
