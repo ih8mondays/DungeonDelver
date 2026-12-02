@@ -14,6 +14,8 @@ public partial class CombatScene : Control {
 
     // StepResult names its creatures, so this is how a name finds its view.
     // Names are unique inside a room (the map numbers them), Add throws if they ever aren't.
+    [Export] public PackedScene CombatantViewScene { get; set; }
+
     private readonly Dictionary<string, CombatantView> _views = [];
     private Player _player;
     private List<Creature> _monsters;
@@ -86,7 +88,7 @@ public partial class CombatScene : Control {
     }
 
     private void AddView(Creature creature, string slotName) {
-        var view = GD.Load<PackedScene>("res://src/Scenes/Combat/combatant_view.tscn").Instantiate<CombatantView>();
+        var view = CombatantViewScene.Instantiate<CombatantView>();
         view.Position = GetNode<Marker2D>(slotName).Position;
         AddChild(view);                                      // in the tree first, so its _Ready has run
         view.Setup(creature, TextureFor(creature));
@@ -96,8 +98,8 @@ public partial class CombatScene : Control {
     // TODO: temporary. Creatures have no sprite id yet; ask the teammate for one.
     private static Texture2D TextureFor(Creature creature) {
         var file = creature.Name.StartsWith("Goblin") ? "Assets/goblin1.png"
-                 : creature.Name.StartsWith("Slime") ? "Assets/slime1.png"
-                 : "icon.svg";
+            : creature.Name.StartsWith("Slime") ? "Assets/slime1.png"
+            : "icon.svg";
         return GD.Load<Texture2D>($"res://{file}");
     }
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using DungeonDelver.Core.Combat;
 using DungeonDelver.Model.Creatures;
 using DungeonDelver.Model.Dungeon;
@@ -15,6 +16,7 @@ namespace DungeonDelver.Scenes.Dungeon;
 
 // The dungeon map screen: draws the whole map and lets you walk it by clicking a room.
 // Positions come from TieredLayout (plain C#), this file only turns them into pixels and input.
+// The run itself reads top to bottom in Run -> Walk -> Fight: every await is a moment where we wait for the player or a fight.
 // Still rough - hardcoded map path, circles instead of room art.
 
 public partial class DungeonRun : Control {
@@ -27,9 +29,12 @@ public partial class DungeonRun : Control {
     [Export] public int Seed { get; set; } = 0;
     [Export] public float RoomRadius { get; set; } = 26f;
 
-    /// Whoever shows the map listens here and opens the combat screen. The second argument is how the fight ended,
-    /// the map uses it to clear the room. Nobody listening (map run on its own) = the fight just doesn't start.
-    public event Action<List<Creature>, Action<CombatState>> FightRequested;
+    /// Whoever shows the map plays the fight here and hands back how it ended (the map clears the room on Victory).
+    /// Nobody listening (map run on its own) = the fight just doesn't start.
+    public Func<List<Creature>, Task<CombatState>> FightRequested { get; set; }
+
+    /// Shows the "Clear room" button after a lost fight, to skip a fight while testing.
+    [Export] public bool DebugTools { get; set; }
 
     /// Where creatures' ability ids get looked up. Set it before the scene enters the tree: the map loads in _Ready.
     /// Left null (map run on its own), creatures that list abilities fail to load.
@@ -58,12 +63,15 @@ public partial class DungeonRun : Control {
     private Room _current;
     private readonly HashSet<string> _visited = new();
 
-    // edges we've actually walked, as "from->to", so we can draw the trail
-    private readonly HashSet<string> _walked = new();
+    // edges we've actually walked, as (from, to) room ids, so we can draw the trail
+    private readonly HashSet<(string, string)> _walked = new();
 
     // where the token is, in LAYOUT space (no window offset baked in - the window can resize mid-move)
     private Vector2 _token;
     private bool _moving;
+
+    // set only while we wait for the player to click a room; a click completes it (see _GuiInput)
+    private TaskCompletionSource<Room> _pick;
 
     private Room _hovered;
     private float _time;
@@ -86,7 +94,7 @@ public partial class DungeonRun : Control {
 
         Resized += QueueRedraw;
 
-        Load();
+        _ = Run();   // fire and forget: Run reports its own errors
     }
 
     // the pulsing ring on the rooms you can walk to needs a repaint every frame
@@ -96,9 +104,90 @@ public partial class DungeonRun : Control {
             QueueRedraw();
     }
 
-    // ---- loading / walking ----
+    // ---- the run, top to bottom ----
 
-    private void Load() {
+    private async Task Run() {
+        // wait a frame: on the very first room Main is still inside its _Ready, and Godot won't let it add the combat scene yet
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        try {
+            while (true) {
+                while (!Load())
+                    await Ask("Try again");
+
+                await Walk();
+                await Ask("Restart");
+            }
+        }
+        catch (Exception e) {
+            GD.PushError(e.ToString());   // without this a failure in here would vanish silently
+        }
+    }
+
+    /// From the start room to the end: clear each room, then pick an exit and slide there.
+    private async Task Walk() {
+        while (true) {
+            _visited.Add(_current.Id);
+            _current.Enter();
+
+            while (_current is CombatRoom { IsCleared: false } combat)
+                await Fight(combat);
+
+            if (_current.IsEnd) {
+                ShowInfo("end of the dungeon!");
+                return;
+            }
+
+            ShowInfo("click a lit-up room to move there");
+            var next = await PickExit();
+            await SlideTo(next);
+            _current = next;
+        }
+    }
+
+    /// One attempt at the room's monsters. Winning clears the room; losing offers another go.
+    private async Task Fight(CombatRoom room) {
+        ShowInfo("clear the room before you can leave");
+
+        // monsters killed in an earlier attempt stay dead, and CombatEncounter refuses dead ones
+        var monsters = room.Creatures.Where(c => c.IsAlive).ToList();
+        var state = FightRequested == null ? CombatState.Stalemate : await FightRequested(monsters);
+
+        if (state == CombatState.Victory) {
+            room.Clear();
+            return;
+        }
+
+        var options = DebugTools ? new[] { "Fight again", "Clear room" } : new[] { "Fight again" };
+        if (await Ask(options) == "Clear room")
+            room.Clear();
+    }
+
+    /// Waits for the player to click one of the rooms that are lit up.
+    private async Task<Room> PickExit() {
+        _pick = new TaskCompletionSource<Room>();
+        var room = await _pick.Task;
+        _pick = null;
+        return room;
+    }
+
+    /// Slides the token over to the next room. Nothing can be clicked meanwhile.
+    private async Task SlideTo(Room next) {
+        _walked.Add((_current.Id, next.Id));
+        _moving = true;
+        ShowInfo("moving...");
+
+        var tween = CreateTween();
+        tween.TweenMethod(Callable.From<Vector2>(position => _token = position), _layout.Of(_current), _layout.Of(next), MoveTime)
+             .SetTrans(Tween.TransitionType.Sine)
+             .SetEase(Tween.EaseType.InOut);
+        await ToSignal(tween, Tween.SignalName.Finished);
+
+        _moving = false;
+    }
+
+    /// Reads the map file and resets the run. False (with the reason on screen) if the map is broken.
+    private bool Load() {
         try {
             var json = FileAccess.GetFileAsString(MapPath);
             if (FileAccess.GetOpenError() != Error.Ok)
@@ -117,104 +206,45 @@ public partial class DungeonRun : Control {
             _map = null;
             _layout = null;
             _info.Text = e.Message;
-            ClearButtons();
-            AddButton("Try again", Load);
             QueueRedraw();
-            return;
+            return false;
         }
 
         _visited.Clear();
         _walked.Clear();
         _moving = false;
         _hovered = null;
-        _token = _layout.Of(_map.Start);
-
-        EnterRoom(_map.Start);
+        _current = _map.Start;
+        _token = _layout.Of(_current);
+        return true;
     }
 
-    private void EnterRoom(Room room) {
-        _current = room;
-        _visited.Add(room.Id);
-        room.Enter();
-        Refresh();
+    /// The rooms you're allowed to click right now: only while we are waiting for a click.
+    private IReadOnlyList<Room> Open() =>
+        _map == null || _pick == null ? Array.Empty<Room>() : _map.ExitsOf(_current);
 
-        // walking into a room with monsters starts the fight.
-        // deferred = wait until the end of the frame: on the very first room we are still inside Main's _Ready,
-        // and Godot won't let Main add the combat scene while it is busy adding us
-        if (room is CombatRoom { IsCleared: false } combat)
-            Callable.From(() => StartFight(combat)).CallDeferred();
-    }
+    // ---- the side panel ----
 
-    /// Opens the combat screen with this room's monsters. Winning clears the room, so you can leave.
-    private void StartFight(CombatRoom room) {
-        // monsters killed in an earlier attempt stay dead, and CombatEncounter refuses dead ones
-        var monsters = room.Creatures.Where(c => c.IsAlive).ToList();
-
-        FightRequested?.Invoke(monsters, state => {
-            if (state == CombatState.Victory)
-                room.Clear();
-            Refresh();   // redraw the hint and buttons: the room may be open now
-        });
-    }
-
-    /// Slides the token over, THEN enters the room. Input is locked while it slides.
-    private void MoveTo(Room next) {
-        if (_moving || _current == null) return;
-
-        _walked.Add($"{_current.Id}->{next.Id}");
-        _moving = true;
-        Refresh();
-
-        var tween = CreateTween();
-        tween.TweenMethod(Callable.From<Vector2>(SetToken), _layout.Of(_current), _layout.Of(next), MoveTime)
-             .SetTrans(Tween.TransitionType.Sine)
-             .SetEase(Tween.EaseType.InOut);
-        tween.Finished += () => {
-            _moving = false;
-            EnterRoom(next);
-        };
-    }
-
-    private void SetToken(Vector2 position) {
-        _token = position;
-        QueueRedraw();
-    }
-
-    /// The rooms you're allowed to click right now.
-    private IReadOnlyList<Room> Open() {
-        if (_map == null || _current == null || _moving || !_current.CanLeave)
-            return Array.Empty<Room>();
-
-        return _map.ExitsOf(_current);
-    }
-
-    private void Refresh() {
-        ClearButtons();
-        if (_map == null) return;
-
+    private void ShowInfo(string hint) {
         var status = _current switch {
             CombatRoom c => c.IsCleared ? "combat, cleared" : "combat, NOT cleared",
             ShopRoom => "shop",
             _ => _current.GetType().Name,
         };
 
-        var hint = _moving ? "moving..."
-            : !_current.CanLeave ? "clear the room before you can leave"
-            : _current.IsEnd ? "end of the dungeon!"
-            : "click a lit-up room to move there";
-
         _info.Text = $"{_map.Name}  -  tier {_layout.TierOf(_current)} of {_layout.TierCount - 1}\n"
                    + $"Room: {_current.Id} ({status})\n{hint}";
+    }
 
-        if (!_moving && _current is CombatRoom combat && !combat.IsCleared) {
-            AddButton("Fight", () => StartFight(combat));   // the fight starts by itself on entering, this is for trying again
-            AddButton("Clear room", () => { combat.Clear(); Refresh(); });   // debug shortcut
-        }
+    /// Shows one button per option and waits until one is pressed. Returns the text of that button.
+    private async Task<string> Ask(params string[] options) {
+        var pressed = new TaskCompletionSource<string>();
+        foreach (var option in options)
+            AddButton(option, () => pressed.TrySetResult(option));
 
-        if (!_moving && _current.IsEnd)
-            AddButton("Restart", Load);
-
-        QueueRedraw();
+        var choice = await pressed.Task;
+        ClearButtons();
+        return choice;
     }
 
     // ---- mouse ----
@@ -236,7 +266,7 @@ public partial class DungeonRun : Control {
         if (@event is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } click) {
             var room = RoomAt(click.Position);
             if (room != null && Open().Contains(room))
-                MoveTo(room);
+                _pick.TrySetResult(room);
         }
     }
 
@@ -262,7 +292,7 @@ public partial class DungeonRun : Control {
             foreach (var next in _map.ExitsOf(room)) {
                 var to = _layout.Of(next) + offset;
 
-                var walked = _walked.Contains($"{room.Id}->{next.Id}");
+                var walked = _walked.Contains((room.Id, next.Id));
                 var canTake = room == _current && open.Contains(next);
 
                 var color = canTake ? EdgeOpen with { A = pulse } : walked ? EdgeWalked : EdgeDim;
@@ -320,7 +350,7 @@ public partial class DungeonRun : Control {
         _ => UnknownColor,
     };
 
-    // ---- the button strip, same as DungeonWalk had ----
+    // ---- the button strip ----
 
     private void AddButton(string text, Action onPressed) {
         var button = new Button { Text = text };

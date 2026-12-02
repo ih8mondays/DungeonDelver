@@ -1,5 +1,5 @@
-using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using DungeonDelver.Core.Combat;
 using DungeonDelver.Core.Loading.Abilities;
 using DungeonDelver.Model.Creatures;
@@ -22,26 +22,29 @@ public partial class Main : Node {
 
         _dungeon = GD.Load<PackedScene>("res://src/Scenes/Dungeon/dungeon_run.tscn").Instantiate<DungeonRun>();
         _dungeon.Abilities = Abilities;               // both set before AddChild: the map loads in its _Ready
-        _dungeon.FightRequested += StartCombat;
+        _dungeon.FightRequested = StartCombat;
         AddChild(_dungeon);
     }
 
-    // onFinished tells the map how the fight ended (it uses it to clear the room on Victory)
-    private void StartCombat(List<Creature> monsters, Action<CombatState> onFinished) {
+    // Done when the fight is: the map waits on this and clears the room on Victory
+    private Task<CombatState> StartCombat(List<Creature> monsters) {
         var combat = GD.Load<PackedScene>("res://src/Scenes/Combat/combat_scene.tscn").Instantiate<CombatScene>();
         combat.Setup(Player, monsters);
+
+        var finished = new TaskCompletionSource<CombatState>();
         combat.CombatFinished += state => {   // later: game over on Defeat
             combat.QueueFree();
             SetDungeonActive(true);
-            onFinished(state);
+            finished.SetResult(state);
         };
         SetDungeonActive(false);
         AddChild(combat);
+        return finished.Task;
     }
 
     // The hero as a run starts. A fight can't start without at least one ability, so the basic attack goes on here.
     public Player NewPlayer() {
-        var player = new Player("Ih8mondays", 100, 10);
+        var player = new Player("NVHMSA", 100, 10);
         player.AddAbility(Abilities.Create("basic_attack"));
         return player;
     }

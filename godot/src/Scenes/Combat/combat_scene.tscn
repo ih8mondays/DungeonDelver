@@ -1,6 +1,7 @@
 [gd_scene format=3]
 
 [ext_resource type="Script" path="res://src/Scenes/Combat/CombatScene.cs" id="1_combat"]
+[ext_resource type="PackedScene" path="res://src/Scenes/Combat/combatant_view.tscn" id="2_view"]
 
 [node name="CombatScene" type="Control"]
 layout_mode = 3
@@ -10,6 +11,7 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 script = ExtResource("1_combat")
+CombatantViewScene = ExtResource("2_view")
 
 [node name="Background" type="ColorRect" parent="."]
 layout_mode = 1
